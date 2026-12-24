@@ -708,8 +708,11 @@ function takeInfo(k){                                   // what the teacher need
   let title=''; if(here){ if(S.assign&&S.assign.t) title=S.assign.t; else if(yt){ try{const v=S.yt.getVideoData();if(v&&v.video_id===yt[1])title=v.title||'';}catch(e){} } }
   if(!title&&!yt) title=base.replace(/^file-/,'').replace(/-\d+$/,'');
   const at=part?part[0]:l&&l.start!=null?Math.floor(l.start):null;
+  let to=part?part[1]:null;                          // where this phrase ends, so the teacher can hear just it
+  if(!part&&l){ const nx=L[+ln+1]; to=l.end!=null?l.end:nx&&nx.start!=null?nx.start:null; }
+  const end=to!=null&&at!=null&&to>at?'&e='+Math.ceil(to):'';
   return {title:String(title||(yt?'YouTube video':'My own clip')).slice(0,200),phrase:String(part?'Longer part '+fmt(part[0])+' – '+fmt(part[1]):l?l.text:'').slice(0,400),
-    link:yt?'https://youtu.be/'+yt[1]+(at!=null&&isFinite(at)?'?t='+Math.floor(at):''):''};
+    link:yt?'https://youtu.be/'+yt[1]+(at!=null&&isFinite(at)?'?t='+Math.floor(at)+end:''):''};
 }
 const REFUSED={big:'This recording is over 10 MB. Record a shorter part.',long:'This recording is longer than 15 minutes. Record a shorter part.',short:'This recording is too short.',type:'The practice site could not read this recording. Record it again.',data:'The recording did not arrive. Try again.'};
 function jobSay(id,m,st){const j=jobs.get(id);if(j){j.m=m;if(st)j.st=st;if(j.st!=='wait')clearInterval(j.timer);}paintSend(id);}
