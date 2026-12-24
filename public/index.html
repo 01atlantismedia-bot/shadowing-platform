@@ -70,6 +70,8 @@ video#media{width:100%;border-radius:8px;background:#000;display:none;max-height
 .take{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;border-top:1px solid var(--line);padding-top:8px}
 .take audio{height:34px;flex:1;min-width:160px}
 .take a{color:var(--accent);font-size:13px}
+.sendmsg{flex-basis:100%;color:var(--mute);font-size:13px;line-height:1.5;overflow-wrap:anywhere}.sendmsg:empty{display:none}
+.conn{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap;max-width:1400px;margin:10px auto 0;padding:0 28px;font-size:14px;color:var(--mute)}.conn span{flex:1 1 240px;overflow-wrap:anywhere}.conn b{color:var(--ink)}@media(max-width:860px){.conn{padding:0 14px}}
 #banner{display:none;border-color:var(--accent)}
 .student .teacher,.student .solo{display:none!important}
 .people{display:grid;gap:8px;margin-top:10px}
@@ -195,6 +197,7 @@ details.card>summary{cursor:pointer;font-weight:600}details.card[open]>summary{m
     <button id="apBtn">◐ Appearance</button><div id="apMenu" hidden></div></div>
 </header>
 
+<div class="conn" id="conn" role="status"></div>
 <div id="vDiscover">
   <div class="hero"><div><span class="pill">● Your daily speaking space</span>
     <h1>Find your rhythm.<br>Find your voice.</h1>
@@ -666,7 +669,7 @@ async function renderTakes(){
     row.append(h('audio',{controls:true,src:urlFor(t)}));
     row.append(h('a',{href:urlFor(t),download:'take-'+(n+1)+'-line'+(line+1)+'.'+ext,textContent:'⬇ Save'}));
     row.append(h('button',{className:'small',textContent:'✕',title:'Delete this take',onclick:async()=>{await DB.del(t.id);urlCache.delete(t.id);renderTakes();}}));
-    box.append(row);
+    sendTo(row,t); box.append(row);
   });
   syncCompare(); renderGuide();
 }
@@ -680,13 +683,13 @@ async function toggleRec(){
   catch(e){msg('Microphone blocked. Allow mic access in your browser settings (the site must be on HTTPS).');return;}
   msg(''); stopAll();
   const chunks=[], line=S.active, k=takeKey(line);
-  S.mr=new MediaRecorder(S.stream);
+  S.mr=new MediaRecorder(S.stream); const secs=timed(S.mr);
   S.mr.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
   S.mr.onstop=async()=>{
     S.stream.getTracks().forEach(t=>t.stop());
     const blob=new Blob(chunks,{type:S.mr.mimeType||'audio/webm'});
-    S.recording=false;
-    try{await DB.add({k,blob,ts:Date.now()});bump();}catch(e){msg("Couldn't save the recording (storage full?).");}
+    S.recording=false; practised(secs());
+    try{await DB.add({k,blob,ts:Date.now(),info:takeInfo(k)});bump();}catch(e){msg("Couldn't save the recording (storage full?).");}
     if(S.active===line&&S.mode==='guided'&&S.step===4) S.step=5;
     if(S.active===line) renderPractice(); else syncRecBtn();
   };
@@ -694,6 +697,137 @@ async function toggleRec(){
 }
 $('recBtn').onclick=toggleRec;
 $('playOrig').onclick=()=>playOrig();
+
+/* ---------- send a take to the teacher ----------
+   Opens the practice site and hands the recording over with postMessage, only to that exact address. The student signs in and presses Send THERE. No accounts here. */
+const TEACH='https://ieltsspeakingintensive.pages.dev', SENDMAX=10*1024*1024, jobs=new Map();
+const takeId=t=>'t'+t.ts+'-'+t.id;
+function takeInfo(k){                                   // what the teacher needs to know about a take: video, phrase, link
+  const cut=k.lastIndexOf('|'), base=k.slice(0,cut), ln=k.slice(cut+1), here=S.key===base, sv=here?{lines:S.lines}:ls.get('shadow:'+base,null);
+  const L=(sv&&sv.lines)||[], part=ln.startsWith('part:')?ln.slice(5).split('-').map(Number):null, l=part?null:L[+ln], yt=/^yt-([\w-]{11})/.exec(base);
+  let title=''; if(here){ if(S.assign&&S.assign.t) title=S.assign.t; else if(yt){ try{const v=S.yt.getVideoData();if(v&&v.video_id===yt[1])title=v.title||'';}catch(e){} } }
+  if(!title&&!yt) title=base.replace(/^file-/,'').replace(/-\d+$/,'');
+  const at=part?part[0]:l&&l.start!=null?Math.floor(l.start):null;
+  return {title:String(title||(yt?'YouTube video':'My own clip')).slice(0,200),phrase:String(part?'Longer part '+fmt(part[0])+' – '+fmt(part[1]):l?l.text:'').slice(0,400),
+    link:yt?'https://youtu.be/'+yt[1]+(at!=null&&isFinite(at)?'?t='+Math.floor(at):''):''};
+}
+const REFUSED={big:'This recording is over 10 MB. Record a shorter part.',long:'This recording is longer than 15 minutes. Record a shorter part.',short:'This recording is too short.',type:'The practice site could not read this recording. Record it again.',data:'The recording did not arrive. Try again.'};
+function jobSay(id,m,st){const j=jobs.get(id);if(j){j.m=m;if(st)j.st=st;if(j.st!=='wait')clearInterval(j.timer);}paintSend(id);}
+const HELP='Tap ⬇ Save above. Then open the practice site, go to Shadowing and tap “Upload a recording”.';
+function paintSend(id){
+  const j=jobs.get(id), sent=!!ls.get('shadow:sent',{})[id];
+  document.querySelectorAll('[data-send="'+id+'"]').forEach(b=>{b.disabled=sent||!!j&&j.st==='wait';b.textContent=sent?'✓ Sent to my teacher':j&&j.st==='wait'?'Sending…':'Send to my teacher';});
+  document.querySelectorAll('[data-sendmsg="'+id+'"]').forEach(x=>{x.textContent=sent||!j?'':j.m;
+    if(!sent&&j&&j.help) x.append(' '+HELP+' ',h('a',{href:TEACH+'/#shadow',target:'_blank',rel:'noopener',textContent:'Open the practice site ↗'}));});
+}
+function sendTo(row,t){
+  const id=takeId(t), b=h('button',{className:'small primary',textContent:'Send to my teacher',onclick:()=>sendTake(t)}), m=h('div',{className:'sendmsg'});
+  b.dataset.send=id; m.dataset.sendmsg=id; m.setAttribute('role','status'); row.append(b,m);
+  const sent=!!ls.get('shadow:sent',{})[id], j=jobs.get(id); if(sent||j) queueMicrotask(()=>paintSend(id));
+}
+function sendTake(t){
+  const id=takeId(t), old=jobs.get(id); if((old&&old.st==='wait')||ls.get('shadow:sent',{})[id]) return;
+  const j={id,t,st:'wait',m:'',help:false,got:false,at:Date.now(),w:null,timer:0}; jobs.set(id,j);
+  if(t.blob.size>SENDMAX) return jobSay(id,REFUSED.big,'stop');
+  try{j.w=window.open(TEACH+'/#shadow','practice-site');}catch(e){}   // must happen inside the tap, or the browser blocks it
+  if(!j.w){j.help=true;return jobSay(id,'Your browser did not open the practice site.','stop');}
+  try{j.w.focus();}catch(e){}
+  if(K) connStop(''); stopAll(); j.audio=t.blob.arrayBuffer(); j.audio.catch(()=>{});
+  jobSay(id,'The practice site is opening. Go there and tap Send. Keep this page open.');
+  const hello=()=>{
+    if(j.st!=='wait') return;
+    if(j.w.closed){j.help=!j.got;return jobSay(id,j.got?'The practice site was closed, so we do not know if it was sent. Tap again to check. It is never sent twice.':'The practice site did not get the recording.','stop');}
+    try{j.w.postMessage({app:'shadowing',v:1,type:'hello',id},TEACH);}catch(e){}
+    if(!j.got&&!j.help&&Date.now()-j.at>20000){j.help=true;jobSay(id,'The practice site has not answered yet. If nothing happens there:');}
+    if(!j.got&&Date.now()-j.at>120000) jobSay(id,'The practice site did not get the recording.','stop');
+  };
+  j.timer=setInterval(hello,1000); hello();
+}
+window.addEventListener('message',async e=>{
+  if(e.origin!==TEACH||!e.source) return;
+  const d=e.data; if(!d||typeof d!=='object'||d.app!=='practice'||d.v!==1) return;
+  if(d.type==='ready'){                                 // it is listening: hand over the take that waits for this window
+    const j=[...jobs.values()].reverse().find(x=>x.w===e.source&&x.st==='wait'); if(!j||j.busy) return; j.busy=true;
+    try{const audio=await j.audio, i=j.t.info||takeInfo(j.t.k); if(j.st==='wait') j.w.postMessage({app:'shadowing',v:1,type:'take',id:j.id,mime:j.t.blob.type||'audio/webm',audio,title:i.title,phrase:i.phrase,link:i.link},TEACH);}
+    catch(x){jobSay(j.id,'This recording could not be read. Record it again.','stop');}
+    j.busy=false; return;
+  }
+  const j=typeof d.id==='string'?jobs.get(d.id):null; if(!j||j.w!==e.source) return;
+  if(d.type==='got'){j.got=true;j.help=false;if(j.st==='wait')jobSay(j.id,'The recording is on the practice site. Tap Send there.');}
+  else if(d.type==='sent'){const s=ls.get('shadow:sent',{});s[j.id]=Date.now();ls.set('shadow:sent',s);jobSay(j.id,'','sent');}
+  else if(d.type==='declined') jobSay(j.id,'Not sent.','stop');
+  else if(d.type==='busy') jobSay(j.id,'Another recording is waiting on the practice site. Send that one first.','stop');
+  else if(d.type==='refused') jobSay(j.id,REFUSED[Object.hasOwn(REFUSED,d.why)?d.why:'data'],'stop');
+});
+
+/* ---------- connect to my teacher ----------
+   Once per phone: the practice site gives this browser a token (the signed-in student confirms THERE). After each recording only its time and length go to the
+   teacher's practice database: never the audio, never a title. The token can only add counts. DB_KEY is the practice site's public key, the same one its own page shows. */
+const DB_URL='https://ptmunjyahjkzyxddshib.supabase.co', DB_KEY='sb_publishable_lC4IE4t0_kqQyrtOYuIwgg_toD1cT8j', QMAX=1000;
+let K=null, connMsg='', pinging=false, pingT=0, pingFail=0;       // K = the connection that is being made
+const link=()=>ls.get('shadow:teacher',null)||{};                 // {token} = connected, {lost:true} = the teacher's site does not know this phone any more
+const randId=()=>[...crypto.getRandomValues(new Uint8Array(9))].map(b=>(b%36).toString(36)).join('');
+function timed(mr){ let ms=0,from=0; const on=()=>{from=performance.now();},off=()=>{if(from)ms+=performance.now()-from;from=0;};   // pauses do not count
+  mr.addEventListener('start',on); mr.addEventListener('resume',on); mr.addEventListener('pause',off); mr.addEventListener('stop',off); return ()=>{off();return ms/1000;}; }
+function paintConn(){
+  const box=$('conn'), c=link(); box.innerHTML='';
+  if(c.token) box.append(h('span',{},h('b',{textContent:'✓ Connected to your teacher.'}),' Your teacher sees how often you record, not the audio.'),
+    h('button',{className:'small',textContent:'Disconnect',onclick:()=>{ if(!confirm('Disconnect? Your teacher will not see your practice from this phone or computer any more.')) return; ls.set('shadow:teacher',null); ls.set('shadow:queue',[]); connMsg=''; paintConn(); }}));
+  else box.append(h('button',{className:'small primary',textContent:K?'Open the practice site again':c.lost?'Connect again':'Connect to my teacher',onclick:connect}),
+    h('span',{textContent:connMsg||(c.lost?'This phone is not connected any more. Connect again so your teacher sees your practice.':'Your teacher will see how often you record, not the audio. You do this once on each phone.')}));
+}
+function connStop(m){ if(K) clearInterval(K.timer); K=null; connMsg=m; paintConn(); }
+function connect(){
+  if(K) connStop('');
+  if([...jobs.values()].some(j=>j.st==='wait')){connMsg='A recording is waiting on the practice site. Finish that first, then connect.';return paintConn();}
+  const k={id:'c'+randId(),w:null,timer:0,got:false,at:Date.now()};
+  try{k.w=window.open(TEACH+'/#shadow','practice-site');}catch(e){}   // must happen inside the tap, or the browser blocks it
+  if(!k.w){connMsg='Your browser did not open the practice site. Open this page in Chrome or Safari and try again.';return paintConn();}
+  try{k.w.focus();}catch(e){}
+  stopAll(); K=k; connMsg='The practice site is opening. Tap Connect there. Keep this page open.'; paintConn();
+  const hello=()=>{
+    if(K!==k) return;
+    if(k.w.closed) return connStop('Not connected. The practice site was closed.');
+    if(!k.got&&Date.now()-k.at>60000) return connStop('The practice site did not answer. Open this page in Chrome or Safari and try again.');
+    try{k.w.postMessage({app:'shadowing',v:1,type:'hello',id:k.id},TEACH);}catch(e){}
+  };
+  k.timer=setInterval(hello,1000); hello();
+}
+window.addEventListener('message',e=>{
+  if(e.origin!==TEACH||!e.source||!K||e.source!==K.w) return;
+  const d=e.data; if(!d||typeof d!=='object'||d.app!=='practice'||d.v!==1) return;
+  if(d.type==='ready'){try{K.w.postMessage({app:'shadowing',v:1,type:'connect',id:K.id},TEACH);}catch(x){} return;}
+  if(d.id!==K.id) return;
+  if(d.type==='got') K.got=true;
+  else if(d.type==='connected'&&typeof d.token==='string'&&/^sh_[0-9a-f]{64}$/.test(d.token)){
+    ls.set('shadow:teacher',{token:d.token}); pingFail=0;
+    connStop(link().token?'':'This browser does not keep any data (private window?), so it cannot stay connected.'); pingSoon(0);
+  }
+  else if(d.type==='declined') connStop('Not connected.');
+  else if(d.type==='busy') connStop('A recording is waiting on the practice site. Finish that first, then connect.');
+  else if(d.type==='refused') connStop('This is not switched on yet. You can still send recordings to your teacher.');
+});
+/* the list waits in this browser until the database has said yes. Sending the same take twice is harmless: it counts once. */
+function practised(secs){
+  const c=link(); if(!(c.token||c.lost)||!(secs>=3)) return;
+  const q=ls.get('shadow:queue',[]); q.push({id:'t'+Date.now()+'-'+randId(),at:new Date().toISOString(),secs:Math.round(secs)});
+  ls.set('shadow:queue',q.slice(-QMAX)); if(!pingFail) pingSoon(0);
+}
+function pingSoon(ms){ clearTimeout(pingT); pingT=setTimeout(pingTeacher,ms); }
+async function pingTeacher(){
+  const token=link().token, batch=ls.get('shadow:queue',[]).slice(0,50); if(pinging||!token||!batch.length) return;
+  if(navigator.onLine===false) return;                                // the 'online' event starts it again
+  pinging=true; clearTimeout(pingT); let a=null; const ac=new AbortController(), t=setTimeout(()=>ac.abort(),15000);
+  try{ const r=await fetch(DB_URL+'/rest/v1/rpc/shadow_ping',{method:'POST',headers:{apikey:DB_KEY,'Content-Type':'application/json'},body:JSON.stringify({p_token:token,p_takes:batch}),
+      credentials:'omit',referrerPolicy:'no-referrer',keepalive:true,signal:ac.signal}); if(r.ok) a=await r.json(); }catch(e){}
+  clearTimeout(t); pinging=false;
+  if(a&&a.ok===true){ const done=new Set(batch.map(x=>x.id)); ls.set('shadow:queue',ls.get('shadow:queue',[]).filter(x=>!done.has(x.id))); pingFail=0; pingSoon(0); }
+  else if(a&&a.ok===false){ if(link().token===token){ls.set('shadow:teacher',{lost:true});connMsg='';paintConn();} else pingSoon(0); }   // the list stays for "Connect again"
+  else pingSoon(Math.min(30*60000,30000*Math.pow(2,Math.min(6,pingFail++))));
+}
+window.addEventListener('online',()=>pingSoon(0));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden) pingSoon(500);});
+window.addEventListener('storage',e=>{if(e.key==='shadow:teacher') paintConn();});
 
 /* ---------- comparing ---------- */
 function playBlob(url){return new Promise(res=>{const a=new Audio(url);a.onended=res;a.onerror=res;a.play().catch(res);});}
@@ -909,14 +1043,14 @@ $('lmAlong').onclick=()=>setLm('along'); $('lmAfter').onclick=()=>setLm('after')
 async function longStart(){
   if(!S.kind){msg('Load a video first.');return;}
   const [s0,e0]=partRange(); if(!(e0>s0)){msg('Press play once so the video length is known, or tap End here.');return;}
-  let mr=null,stream=null; const chunks=[];
+  let mr=null,stream=null,secs=null; const chunks=[];
   if($('longRec').checked){
     if(!navigator.mediaDevices||!window.MediaRecorder){msg("This browser can't record audio. Try Chrome or Safari.");return;}
     try{stream=await navigator.mediaDevices.getUserMedia({audio:true});}catch(e){msg('Microphone blocked. Allow mic access in your browser (the site must be on HTTPS).');return;}
-    mr=new MediaRecorder(stream); mr.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
+    mr=new MediaRecorder(stream); secs=timed(mr); mr.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data);};
   }
   msg(''); stopAll(); const tok=++longTok, rate=parseFloat($('rate').value);
-  L={run:true,tok,mr,stream,chunks,key:partKey(s0,e0),s0,e0};
+  L={run:true,tok,mr,stream,chunks,secs,key:partKey(s0,e0),s0,e0};
   $('longGo').textContent='■ Stop & save'; const st=$('longStatus');
   if(lmode==='along'){
     st.textContent='🎤 Shadow along with the speaker…'; if(mr) mr.start();
@@ -943,7 +1077,7 @@ function longFinish(save){
   if(l.mr&&l.mr.state!=='inactive'){
     l.mr.onstop=async()=>{
       done(); const blob=new Blob(l.chunks,{type:l.mr.mimeType||'audio/webm'});
-      if(save&&blob.size>500){ try{await DB.add({k:l.key,blob,ts:Date.now(),part:{s:l.s0,e:l.e0}});bump();$('longStatus').textContent='Saved ✓ Compare it below.';}catch(e){msg("Couldn't save the recording (storage full?).");} }
+      if(save&&blob.size>500){ practised(l.secs()); try{await DB.add({k:l.key,blob,ts:Date.now(),part:{s:l.s0,e:l.e0},info:takeInfo(l.key)});bump();$('longStatus').textContent='Saved ✓ Compare it below.';}catch(e){msg("Couldn't save the recording (storage full?).");} }
       else $('longStatus').textContent=''; renderLong();
     };
     l.mr.stop();
@@ -964,7 +1098,7 @@ async function renderLong(){
     row.append(h('button',{className:'small primary',textContent:'⇄ Original → Mine',onclick:()=>{ const pr=t.part||{s:s0,e:e0}; stopAll(); P.seg(pr.s,pr.e,{rate:1,loop:false,cb:()=>setTimeout(()=>playBlob(urlFor(t)),300)}); }}));
     row.append(h('a',{href:urlFor(t),download:'long-take-'+(n+1)+'.'+((t.blob.type||'').includes('mp4')?'m4a':'webm'),textContent:'⬇ Save'}));
     row.append(h('button',{className:'small',textContent:'✕',onclick:async()=>{await DB.del(t.id);urlCache.delete(t.id);renderLong();}}));
-    box.append(row);
+    sendTo(row,t); box.append(row);
   });
 }
 
@@ -1005,7 +1139,7 @@ async function renderRec(){
       row.append(h('audio',{controls:true,src:urlFor(t)}));
       row.append(h('a',{href:urlFor(t),download:'take-'+(i+1)+'.'+((t.blob.type||'').includes('mp4')?'m4a':'webm'),textContent:'⬇ Save'}));
       row.append(h('button',{className:'small',textContent:'✕',onclick:async()=>{await DB.del(t.id);urlCache.delete(t.id);renderRec();}}));
-      c.append(row);
+      sendTo(row,t); c.append(row);
     });
     box.append(c);
   });
@@ -1022,7 +1156,7 @@ document.addEventListener('keydown',e=>{
 });
 
 (async function init(){
-  await DB.init(); updStats(); renderPeople(); renderPractice(); setView('discover');
+  paintConn(); pingSoon(1000); await DB.init(); updStats(); renderPeople(); renderPractice(); setView('discover');
   const m=location.hash.match(/^#a=(.+)$/);
   if(m) loadAssignment(m[1]);
 })();
